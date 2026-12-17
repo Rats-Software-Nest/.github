@@ -14,6 +14,9 @@ on:
       toolchain:
         type: string
         default: stable
+      dry_run:
+        type: boolean
+        default: false
     outputs:
       tag:
         value: ${{ jobs.publicar.outputs.tag }}
@@ -24,7 +27,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   preparar:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: inputs.dry_run || (github.ref == 'refs/heads/main' && github.event_name == 'push')
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.preparar.outputs.tag }}
@@ -84,6 +87,7 @@ jobs:
           path: release-assets/
           if-no-files-found: error
   publicar:
+    if: '!inputs.dry_run'
     needs: preparar
     runs-on: ubuntu-24.04
     permissions:
@@ -119,5 +123,6 @@ jobs:
           fi
           shopt -s nullglob
           assets=(release-assets/*.tar.gz release-assets/*.sha256)
-          gh release create "$TAG" "${assets[@]}" --repo "$GH_REPO" --target "$RELEASE_SHA" --title "$TAG" --notes-file release-assets/notes.md
+          gh release create "$TAG" "${assets[@]}" --repo "$GH_REPO" --target "$RELEASE_SHA" --title "$TAG" --notes-file release-assets/notes.md --draft
+          gh release edit "$TAG" --repo "$GH_REPO" --draft=false
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
