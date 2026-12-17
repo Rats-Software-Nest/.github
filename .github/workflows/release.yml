@@ -112,8 +112,39 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           current=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
           [[ "$current" == "$RELEASE_SHA" ]] || { echo 'main avançou; não publicar versão obsoleta'; exit 1; }
-          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
-            echo 'Release já existente; nenhuma alteração realizada.'
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | [.tag_name, .draft] | @tsv')
+          if grep -Fxq "$TAG"
+          refs=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+            echo 'Tag já existente; recuperação manual necessária.'
+            exit 1
+          fi
+          shopt -s nullglob
+          assets=(release-assets/*.tar.gz release-assets/*.sha256)
+          for archive in release-assets/*.tar.gz; do
+            [[ -f "$archive.sha256" ]]
+            (cd release-assets && sha256sum --check --strict "$(basename "$archive").sha256")
+          done
+          gh release create "$TAG" "${assets[@]}" --repo "$GH_REPO" --target "$RELEASE_SHA" --title "$TAG" --notes-file release-assets/notes.md --draft
+          gh release edit "$TAG" --repo "$GH_REPO" --draft=false
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+\tfalse' <<< "$releases"; then
+            echo 'Release publicada já existente; nenhuma alteração realizada.'
+            exit 1
+          fi
+          if grep -Fxq "$TAG"
+          refs=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+            echo 'Tag já existente; recuperação manual necessária.'
+            exit 1
+          fi
+          shopt -s nullglob
+          assets=(release-assets/*.tar.gz release-assets/*.sha256)
+          gh release create "$TAG" "${assets[@]}" --repo "$GH_REPO" --target "$RELEASE_SHA" --title "$TAG" --notes-file release-assets/notes.md --draft
+          gh release edit "$TAG" --repo "$GH_REPO" --draft=false
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+\ttrue' <<< "$releases"; then
+            echo 'Release em rascunho encontrada; conferir commit, artefatos e checksums antes de retomar manualmente.'
             exit 1
           fi
           refs=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
