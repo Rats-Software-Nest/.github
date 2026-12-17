@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   distribuir:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'release')
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'release' && github.event.action == 'published' && github.event.release.tag_name == inputs.tag)
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
