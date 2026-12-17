@@ -1,0 +1,123 @@
+name: Release Rust reutilizável
+on:
+  workflow_call:
+    inputs:
+      package:
+        type: string
+        required: true
+      binary:
+        type: string
+        default: ''
+      features:
+        type: string
+        default: ''
+      toolchain:
+        type: string
+        default: stable
+    outputs:
+      tag:
+        value: ${{ jobs.publicar.outputs.tag }}
+permissions:
+  contents: read
+concurrency:
+  group: rats-release-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  preparar:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.preparar.outputs.tag }}
+    env:
+      CARGO_BUILD_JOBS: '5'
+      RUST_PACKAGE: ${{ inputs.package }}
+      RUST_BINARY: ${{ inputs.binary }}
+      RUST_FEATURES: ${{ inputs.features }}
+      RUST_TOOLCHAIN: ${{ inputs.toolchain }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependências Linux
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
+      - name: Rust
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+      - name: Valida e prepara artefatos
+        id: preparar
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--locked --package "$RUST_PACKAGE")
+          if [[ -n "$RUST_FEATURES" ]]; then args+=(--features "$RUST_FEATURES"); fi
+          cargo +"$RUST_TOOLCHAIN" test "${args[@]}"
+          cargo +"$RUST_TOOLCHAIN" clippy "${args[@]}" --all-targets -- -D warnings
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/rats-target"
+          cargo +"$RUST_TOOLCHAIN" build "${args[@]}" --release
+          mkdir -p release-assets
+          cargo +"$RUST_TOOLCHAIN" metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          meta = json.loads(pathlib.Path(os.environ["RUNNER_TEMP"], "metadata.json").read_text())
+          packages = [p for p in meta["packages"] if p["name"] == os.environ["RUST_PACKAGE"]]
+          assert len(packages) == 1, "Pacote não identificado"
+          version = packages[0]["version"]
+          assert re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version), "Versão estável inválida"
+          changelog = pathlib.Path("CHANGELOG.md").read_text()
+          m = re.search(r"^##\s+v?" + re.escape(version) + r"(?:\s+[^\n]*|\s*)$\n([\s\S]*?)(?=^##\s|\Z)", changelog, re.M)
+          assert m and m.group(1).strip(), "Seção de versão ausente no changelog"
+          pathlib.Path("release-assets/notes.md").write_text(m.group(1).strip() + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("tag=v" + version + "\n")
+          PY
+          if [[ -n "$RUST_BINARY" ]]; then
+            [[ "$RUST_BINARY" =~ ^[A-Za-z0-9_-]+$ ]]
+            # A versão vem do arquivo de saída do passo atual.
+            tag=$(sed -n 's/^tag=//p' "$GITHUB_OUTPUT")
+            archive="$RUST_BINARY-$tag-$(uname -m)-linux.tar.gz"
+            test -x "$CARGO_TARGET_DIR/release/$RUST_BINARY"
+            tar -C "$CARGO_TARGET_DIR/release" -czf "release-assets/$archive" "$RUST_BINARY"
+            (cd release-assets && sha256sum "$archive" > "$archive.sha256")
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rats-release
+          path: release-assets/
+          if-no-files-found: error
+  publicar:
+    needs: preparar
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.publicar.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.preparar.outputs.tag }}
+      RELEASE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rats-release
+          path: release-assets
+      - name: Publica versão sem sobrescrever tags
+        id: publicar
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          current=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          [[ "$current" == "$RELEASE_SHA" ]] || { echo 'main avançou; não publicar versão obsoleta'; exit 1; }
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo 'Release já existente; nenhuma alteração realizada.'
+            exit 1
+          fi
+          refs=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+            echo 'Tag já existente; recuperação manual necessária.'
+            exit 1
+          fi
+          shopt -s nullglob
+          assets=(release-assets/*.tar.gz release-assets/*.sha256)
+          gh release create "$TAG" "${assets[@]}" --repo "$GH_REPO" --target "$RELEASE_SHA" --title "$TAG" --notes-file release-assets/notes.md
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
