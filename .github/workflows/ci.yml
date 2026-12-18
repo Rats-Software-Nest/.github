@@ -1,0 +1,41 @@
+name: CI Rust reutilizável
+on:
+  workflow_call:
+    inputs:
+      features:
+        type: string
+        default: ''
+      package:
+        type: string
+        default: ''
+      toolchain:
+        type: string
+        default: stable
+permissions:
+  contents: read
+jobs:
+  validar:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_BUILD_JOBS: '5'
+      RUST_FEATURES: ${{ inputs.features }}
+      RUST_PACKAGE: ${{ inputs.package }}
+      RUST_TOOLCHAIN: ${{ inputs.toolchain }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependências Linux
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
+      - name: Rust
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+      - name: Testes, lint e build
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--locked)
+          if [[ -n "$RUST_PACKAGE" ]]; then args+=(--package "$RUST_PACKAGE"); fi
+          if [[ -n "$RUST_FEATURES" ]]; then args+=(--features "$RUST_FEATURES"); fi
+          cargo +"$RUST_TOOLCHAIN" test "${args[@]}"
+          cargo +"$RUST_TOOLCHAIN" clippy "${args[@]}" --all-targets -- -D warnings
+          cargo +"$RUST_TOOLCHAIN" build "${args[@]}" --release

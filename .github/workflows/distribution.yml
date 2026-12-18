@@ -1,0 +1,41 @@
+name: Distribuição Linux reutilizável
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  distribuir:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'release' && github.event.action == 'published' && github.event.release.tag_name == inputs.tag)
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Obtém e verifica pacotes publicados
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease)' --repo "$GH_REPO")" = false
+          mkdir pacotes
+          gh release download "$TAG" --repo "$GH_REPO" --dir pacotes --pattern '*.tar.gz' --pattern '*.sha256'
+          cd pacotes
+          shopt -s nullglob
+          archives=(*.tar.gz)
+          (( ${#archives[@]} > 0 ))
+          for archive in "${archives[@]}"; do
+            test -f "$archive.sha256"
+            expected=$(sha256sum "$archive")
+            actual=$(cat "$archive.sha256")
+            [[ "$actual" == "$expected" ]]
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distribuicao-linux-${{ inputs.tag }}
+          path: pacotes/
+          if-no-files-found: error
